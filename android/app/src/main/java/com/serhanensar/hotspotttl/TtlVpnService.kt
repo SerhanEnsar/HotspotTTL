@@ -256,6 +256,7 @@ class TtlVpnService : VpnService() {
         val isRunning get() = instance != null
 
         fun start(context: Context) {
+            if (ProxyService.running != null) ProxyService.stop(context) // iki mod aynı telefonda birlikte kullanılmaz
             context.startService(Intent(context, TtlVpnService::class.java))
         }
 

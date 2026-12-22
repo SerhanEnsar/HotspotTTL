@@ -244,12 +244,30 @@ flowchart LR
 - Uygulamanın kendi soketleri VPN'in dışında tutuluyor (`addDisallowedApplication`), böylece döngü oluşmuyor.
 - Ekranda bağlantı ve bayt sayaçları ile **Test Et** düğmesi var. Hızlı ayarlara **Hotspot TTL** kutucuğu eklenebiliyor. Android ayarlarından "Her zaman açık VPN" olarak da seçilebiliyor.
 
+### Paylaşım modu: hotspot'a iPhone / iPad bağlanıyorsa
+
+iOS'ta bütün cihazın TTL'ini değiştirmek mümkün olmadığı için iş, hotspot'u **paylaşan** Android telefona yaptırılır. Uygulamadaki **Paylaşan** sekmesi telefonda bir HTTP proxy açar. Hedefe bağlanan artık telefonun kendisi olduğundan paketler yönlendirilmez ve TTL azalmaz:
+
+```mermaid
+flowchart LR
+    I["📱 iPhone<br/><sub>Wi-Fi proxy ayarı</sub>"] -->|"hotspot"| P["📱 Android<br/><sub>proxy, yeni bağlantı</sub><br/>TTL 64"] --> O["🏢 Operatör<br/>görür: 64 ✅"]
+```
+
+1. Android telefonda hotspot'u aç, uygulamada **Paylaşan → Paylaşımı Aç**'a bas.
+2. iPhone'da **Ayarlar → Wi-Fi → (i) → Proxy'yi Ayarla → Elle** bölümüne ekrandaki sunucu adresini ve `8080` portunu yaz.
+3. Denemek için Safari'de `http://<sunucu>:8080` adresini aç; "proxy çalışıyor" yazısı görünmeli.
+
+- iPhone'a uygulama kurmak gerekmez. Proxy ayarı olan her cihazla (Mac, konsol, TV) kullanılabilir.
+- Yalnızca hotspot'tan gelen bağlantılar kabul edilir; hücresel ağdan ya da telefonun bağlı olduğu Wi-Fi'dan erişilemez. Telefonun kendi içindeki servislere (localhost) bağlanmaya izin verilmez.
+- **Sınırlar:** Sistem proxy ayarını kullanmayan uygulamalar (bazı oyunlar, sesli/görüntülü aramalar) bu yoldan geçmez. Hotspot kapatılıp açılınca sunucu adresi değişebilir. Paylaşım kapalıyken iPhone'daki proxy ayarı da kapatılmalıdır.
+
 **Derleme ve kurulum** (Android Studio ya da Android SDK + JDK 17+):
 
 ```bash
 cd android
 ./gradlew assembleDebug
 adb install app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest      # proxy testleri (telefon gerekmez)
 ```
 
 APK'yı telefona başka bir yoldan da atıp kurabilirsin (bilinmeyen kaynaklara izin vermek gerekir).
@@ -300,6 +318,8 @@ HotspotTTL/
         ├── Packet.kt             # IPv4/IPv6 + TCP/UDP ayrıştırma, checksum
         ├── TtlSocket.kt          # TTL 65 soket açma
         ├── SelfTest.kt           # Test Et düğmesi
+        ├── ProxyServer.kt        # paylaşım modu: HTTP proxy
+        ├── ProxyService.kt       # paylaşım modu: ön plan servisi, hotspot adresi
         ├── MainActivity.kt       # ekran
         └── ToggleTileService.kt  # hızlı ayar kutucuğu
 ```

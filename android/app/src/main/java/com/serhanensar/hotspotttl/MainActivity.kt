@@ -1,7 +1,9 @@
 package com.serhanensar.hotspotttl
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Typeface
@@ -39,6 +41,11 @@ class MainActivity : Activity() {
     private lateinit var toggle: TextView
     private lateinit var testButton: TextView
     private lateinit var testResult: TextView
+    private lateinit var clientTab: TextView
+    private lateinit var shareTab: TextView
+    private lateinit var clientSection: View
+    private lateinit var shareSection: View
+    private lateinit var shareToggle: TextView
     private val values = mutableMapOf<String, TextView>()
 
     private val handler = Handler(Looper.getMainLooper())
@@ -103,6 +110,30 @@ class MainActivity : Activity() {
         handler.postDelayed({ render() }, 300)
     }
 
+    private fun onShareToggle() {
+        if (ProxyService.running != null) {
+            ProxyService.stop(this)
+        } else {
+            // İzin verilmese de proxy çalışır, yalnızca bildirimi görünmez
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+            ProxyService.start(this)
+        }
+        handler.postDelayed({ render() }, 300)
+    }
+
+    private fun selectTab(share: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_SHARE_TAB, share).apply()
+        clientSection.visibility = if (share) View.GONE else View.VISIBLE
+        shareSection.visibility = if (share) View.VISIBLE else View.GONE
+        listOf(clientTab to !share, shareTab to share).forEach { (tab, selected) ->
+            tab.background = if (selected) rounded(c.card, 9f) else null
+            tab.setTextColor(if (selected) c.text else c.secondary)
+            tab.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+    }
+
     private fun onTest() {
         testButton.isEnabled = false
         testButton.text = "Test ediliyor…"
@@ -121,9 +152,12 @@ class MainActivity : Activity() {
     private fun render() {
         val vpn = TtlVpnService.instance
         val on = vpn != null
-        icon.imageTintList = ColorStateList.valueOf(if (on) c.green else c.secondary)
+        val proxy = ProxyService.running
+        icon.imageTintList = ColorStateList.valueOf(if (on || proxy != null) c.green else c.secondary)
         subtitle.text = when {
             on -> "Aktif: TTL ${TtlSocket.TTL}, IPv4 + IPv6"
+            proxy != null -> "Aktif: paylaşım modu"
+            ProxyService.lastError != null -> "Kapalı: ${ProxyService.lastError}"
             TtlVpnService.lastError != null -> "Kapalı: ${TtlVpnService.lastError}"
             else -> "Kapalı"
         }
@@ -148,6 +182,19 @@ class MainActivity : Activity() {
             set("ttl", "64 (varsayılan)")
             listOf("tcp", "udp", "up", "down", "dns").forEach { set(it, "—") }
         }
+
+        shareToggle.text = if (proxy != null) "Paylaşımı Kapat" else "Paylaşımı Aç"
+        shareToggle.background = rounded(if (proxy != null) c.red else c.green, 14f)
+        if (proxy != null) {
+            val addresses = ProxyService.hotspotAddresses(this).mapNotNull { it.hostAddress }
+            set("p_server", addresses.joinToString("\n").ifEmpty { "hotspot kapalı" }, highlight = addresses.isNotEmpty())
+            set("p_port", "${ProxyService.PORT}", highlight = addresses.isNotEmpty())
+            set("p_count", "${proxy.connectionCount}")
+            set("p_up", formatBytes(proxy.bytesUp.get()))
+            set("p_down", formatBytes(proxy.bytesDown.get()))
+        } else {
+            listOf("p_server", "p_port", "p_count", "p_up", "p_down").forEach { set(it, "—") }
+        }
     }
 
     // ---- arayüz ----
@@ -169,38 +216,89 @@ class MainActivity : Activity() {
         subtitle = label("Kapalı", 14f, c.secondary)
         titles.addView(subtitle)
         header.addView(titles)
-        root.addView(header, matchWidth(bottom = 22))
+        root.addView(header, matchWidth(bottom = 18))
 
-        toggle = label("Aç", 19f, 0xFFFFFFFF.toInt(), bold = true).apply {
-            gravity = Gravity.CENTER
-            setOnClickListener { onToggle() }
-        }
-        root.addView(toggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58)).apply { bottomMargin = dp(18) })
-
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(c.card, 14f)
-            setPadding(dp(18), dp(10), dp(18), dp(10))
-        }
-        listOf(
-            "ttl" to "Giden TTL",
-            "tcp" to "TCP bağlantı",
-            "udp" to "UDP oturum",
-            "up" to "Gönderilen",
-            "down" to "Alınan",
-            "dns" to "DNS",
-        ).forEach { (key, title) ->
-            val row = LinearLayout(this).apply {
+        // Bu telefonun rolü: hotspot'a bağlanan (VPN) ya da hotspot'u paylaşan (proxy)
+        clientTab = tab("Bağlanan") { selectTab(share = false) }
+        shareTab = tab("Paylaşan") { selectTab(share = true) }
+        root.addView(
+            LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(7), 0, dp(7))
-            }
-            row.addView(label(title, 16f, c.secondary), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            val value = label("—", 16f, c.text).apply { gravity = Gravity.END }
-            values[key] = value
-            row.addView(value)
-            card.addView(row)
+                background = rounded(c.neutral, 11f)
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                listOf(clientTab, shareTab).forEach { addView(it, LinearLayout.LayoutParams(0, dp(38), 1f)) }
+            },
+            matchWidth(bottom = 18),
+        )
+        clientSection = buildClientSection()
+        shareSection = buildShareSection()
+        root.addView(clientSection, matchWidth())
+        root.addView(shareSection, matchWidth())
+        selectTab(getPreferences(MODE_PRIVATE).getBoolean(PREF_SHARE_TAB, false))
+
+        val scroll = ScrollView(this).apply {
+            addView(root)
+            clipToPadding = false
         }
-        root.addView(card, matchWidth(bottom = 18))
+        scroll.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
+        return scroll
+    }
+
+    private fun buildShareSection(): View {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        shareToggle = bigButton("Paylaşımı Aç") { onShareToggle() }
+        root.addView(shareToggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58)).apply { bottomMargin = dp(18) })
+        root.addView(
+            valueCard(
+                "p_server" to "Sunucu",
+                "p_port" to "Port",
+                "p_count" to "Bağlantı",
+                "p_up" to "Gönderilen",
+                "p_down" to "Alınan",
+            ),
+            matchWidth(bottom = 18),
+        )
+        root.addView(
+            label(
+                "1. Bu telefonun hotspot'unu ve Paylaşımı Aç'ı aç.\n" +
+                    "2. iPhone'da: Ayarlar → Wi-Fi → bu ağın yanındaki (i) → Proxy'yi Ayarla → Elle. " +
+                    "Yukarıdaki sunucu ve portu yaz, kaydet.\n" +
+                    "3. Denemek için Safari'de http://sunucu:port adresini aç.\n\n" +
+                    "Bağlantıları bu telefon kendisi açar, operatör telefonun kendi trafiğini görür. " +
+                    "Proxy ayarını kullanmayan uygulamalar (bazı oyunlar, aramalar) bu yoldan geçmez.\n\n" +
+                    "Hotspot'u kapatıp açınca sunucu adresi değişebilir. Paylaşım kapalıyken iPhone'daki " +
+                    "proxy ayarını da kapat, yoksa bu ağda internete çıkamaz.",
+                13f, c.secondary,
+            ),
+            matchWidth(),
+        )
+        return root
+    }
+
+    private fun buildClientSection(): View {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        toggle = bigButton("Aç") { onToggle() }
+        root.addView(toggle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58)).apply { bottomMargin = dp(18) })
+        root.addView(
+            valueCard(
+                "ttl" to "Giden TTL",
+                "tcp" to "TCP bağlantı",
+                "udp" to "UDP oturum",
+                "up" to "Gönderilen",
+                "down" to "Alınan",
+                "dns" to "DNS",
+            ),
+            matchWidth(bottom = 18),
+        )
 
         testButton = label("Test Et", 17f, c.text).apply {
             gravity = Gravity.CENTER
@@ -229,22 +327,35 @@ class MainActivity : Activity() {
             ),
             matchWidth(),
         )
+        return root
+    }
 
-        val scroll = ScrollView(this).apply {
-            addView(root)
-            clipToPadding = false
-        }
-        scroll.setOnApplyWindowInsetsListener { v, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            } else {
-                @Suppress("DEPRECATION")
-                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+    private fun tab(text: String, onClick: () -> Unit) = label(text, 15f, c.secondary).apply {
+        gravity = Gravity.CENTER
+        setOnClickListener { onClick() }
+    }
+
+    private fun bigButton(text: String, onClick: () -> Unit) = label(text, 19f, 0xFFFFFFFF.toInt(), bold = true).apply {
+        gravity = Gravity.CENTER
+        setOnClickListener { onClick() }
+    }
+
+    /** Anahtar → başlık satırları; değerler [values] üzerinden güncellenir. */
+    private fun valueCard(vararg rows: Pair<String, String>) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(c.card, 14f)
+        setPadding(dp(18), dp(10), dp(18), dp(10))
+        rows.forEach { (key, title) ->
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(7), 0, dp(7))
             }
-            insets
+            row.addView(label(title, 16f, c.secondary), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val value = label("—", 16f, c.text).apply { gravity = Gravity.END }
+            values[key] = value
+            row.addView(value)
+            addView(row)
         }
-        return scroll
     }
 
     private fun label(text: String, sp: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
@@ -276,5 +387,7 @@ class MainActivity : Activity() {
     companion object {
         const val EXTRA_START = "start"
         private const val REQUEST_VPN = 1
+        private const val REQUEST_NOTIFICATIONS = 2
+        private const val PREF_SHARE_TAB = "share_tab"
     }
 }
